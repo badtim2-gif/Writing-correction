@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#173d68" />
+    <title>EssayLens｜英文作文批改系統</title>
+    <link rel="preconnect" href="https://cdnjs.cloudflare.com" />
+    <link rel="preconnect" href="https://api.languagetool.org" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <main class="app-shell">
+      <section class="hero" aria-labelledby="page-title">
+        <div>
+          <p class="eyebrow">ESSAYLENS · WRITING REVIEW</p>
+          <h1 id="page-title">英文作文批改系統</h1>
+          <p class="hero-copy">從掃描 PDF 擷取英文作文，找出可修正之處，並提供清晰的回饋與建議分數。</p>
+        </div>
+        <div class="privacy-note">
+          <span class="privacy-icon">⌁</span>
+          <span>上傳檔案僅在此瀏覽器處理</span>
+        </div>
+      </section>
+
+      <section class="workflow" aria-label="批改流程">
+        <div class="workflow-step active"><span>1</span><b>建立作業</b><small>題目與檔案</small></div>
+        <div class="workflow-line"></div>
+        <div class="workflow-step" id="stepTwo"><span>2</span><b>辨識與校對</b><small>文字與錯誤</small></div>
+        <div class="workflow-line"></div>
+        <div class="workflow-step" id="stepThree"><span>3</span><b>閱讀回饋</b><small>評語與分數</small></div>
+      </section>
+
+      <section class="workspace">
+        <form class="setup-card" id="essayForm">
+          <div class="section-heading">
+            <p class="section-kicker">建立批改作業</p>
+            <h2>作業設定</h2>
+          </div>
+
+          <label for="topic">文字作文題目 <span class="optional">（文字或圖片擇一）</span></label>
+          <textarea id="topic" name="topic" rows="3" maxlength="400" placeholder="例如：Should schools require students to wear uniforms?"></textarea>
+          <div class="or-divider" aria-hidden="true"><span>或</span></div>
+          <label for="topicImage">看圖寫作題目圖片 <span class="optional">（文字或圖片擇一）</span></label>
+          <label class="topic-image-zone" for="topicImage">
+            <input id="topicImage" name="topicImage" type="file" accept="image/png,image/jpeg,image/webp" />
+            <span class="topic-image-icon">▧</span>
+            <span><b>上傳題目圖片</b><small>支援 JPG、PNG、WebP；學生可依圖片內容寫作</small></span>
+            <span class="topic-image-name" id="topicImageName">尚未選擇圖片</span>
+          </label>
+          <figure class="topic-image-preview hidden" id="topicImagePreview">
+            <img id="topicImagePreviewImg" alt="看圖寫作題目預覽" />
+            <figcaption>看圖寫作題目預覽</figcaption>
+          </figure>
+
+          <div class="field-row">
+            <div>
+              <label for="maxScore">滿分分數 <span class="required">*</span></label>
+              <input id="maxScore" name="maxScore" type="number" min="1" max="1000" value="20" required />
+            </div>
+            <div>
+              <label for="level">寫作程度</label>
+              <select id="level" name="level">
+                <option value="junior">國中</option>
+                <option value="senior" selected>高中</option>
+                <option value="college">大專</option>
+              </select>
+            </div>
+          </div>
+
+          <label>學生作文來源 <span class="required">*</span></label>
+          <label class="drop-zone" id="dropZone" for="pdfFile">
+            <input id="pdfFile" name="pdfFile" type="file" accept="application/pdf,.pdf" />
+            <span class="upload-mark">↥</span>
+            <span class="upload-title">拖曳 PDF 到這裡，或點擊選擇檔案</span>
+            <span class="upload-note">支援掃描 PDF，系統會自動校正 90°／180°／270° 方向</span>
+            <span class="file-name" id="fileName">尚未選擇檔案</span>
+          </label>
+          <div class="or-divider source-divider" aria-hidden="true"><span>或</span></div>
+          <label for="pastedEssay">直接貼上已辨識文字 <span class="optional">（例如 Gemini 轉錄的原文）</span></label>
+          <textarea id="pastedEssay" name="pastedEssay" rows="7" placeholder="貼上學生英文作文原文。系統會略過本機 OCR，直接進行英文校對與評分。"></textarea>
+          <p class="paste-hint">請貼上學生原文，不要貼入 Gemini 的評語、修正或翻譯內容。若同時提供 PDF，系統會優先採用這裡的文字。</p>
+
+          <label class="check-row" for="cloudCheck">
+            <input id="cloudCheck" type="checkbox" checked />
+            <span><b>啟用雲端英文校對</b><small>將辨識出的英文送至 LanguageTool 進行拼字、文法與標點檢查。</small></span>
+          </label>
+          <p class="form-error" id="formError" role="alert"></p>
+          <button class="primary-button" type="submit" id="startButton"><span>開始辨識與批改</span><span>→</span></button>
+        </form>
+
+        <aside class="info-panel">
+          <div class="quote-mark">“</div>
+          <h2>給學生可採取行動的回饋</h2>
+          <p>除了標示錯誤，系統會說明原因、提供修正建議，並依內容、組織、語言與機械性錯誤給出整體評語。</p>
+          <div class="feature-list">
+            <div><span>◎</span><p><b>OCR 文字辨識</b><small>將掃描的作文頁面轉為可校對文字</small></p></div>
+            <div><span>⌘</span><p><b>逐項錯誤建議</b><small>拼字、文法、標點及用字問題</small></p></div>
+            <div><span>✦</span><p><b>整體寫作回饋</b><small>分數範圍、優勢與下一步練習方向</small></p></div>
+          </div>
+          <p class="info-footnote">提醒：OCR 與自動校對是初步輔助；正式成績仍建議由教師依題意及課程標準確認。</p>
+        </aside>
+      </section>
+
+      <section class="processing hidden" id="processing" aria-live="polite">
+        <div class="loader"></div>
+        <div><p class="section-kicker" id="processKicker">正在準備檔案</p><h2 id="processTitle">開始處理作文</h2><p id="processDetail">請不要關閉此頁面。</p></div>
+        <div class="progress-wrap"><div class="progress-bar"><span id="progressBar"></span></div><p id="progressText">0%</p></div>
+      </section>
+
+      <section class="results hidden" id="results">
+        <div class="results-header">
+          <div><p class="section-kicker">批改結果</p><h2>學生英文作文回饋</h2><p id="resultMeta"></p></div>
+          <div class="result-actions"><button class="secondary-button" id="copyButton" type="button">複製回饋</button><button class="primary-button compact" id="newButton" type="button">批改另一份</button></div>
+        </div>
+
+        <div class="score-grid">
+          <article class="score-card main-score">
+            <p>建議分數範圍</p><div><strong id="scoreRange">—</strong><span id="scoreOutOf">/ 20</span></div><small id="scoreRationale"></small>
+          </article>
+          <article class="score-card"><p>作文長度</p><strong id="wordCount">0</strong><span> 字</span><small id="lengthNote"></small></article>
+          <article class="score-card"><p>需留意項目</p><strong id="issueCount">0</strong><span> 項</span><small id="issueNote"></small></article>
+          <article class="score-card"><p>文字來源</p><strong id="ocrConfidence">—</strong><span id="ocrConfidenceUnit">%</span><small id="ocrConfidenceNote">掃描清晰度會影響結果</small></article>
+        </div>
+
+        <div class="feedback-grid">
+          <article class="panel essay-panel">
+            <div class="panel-heading"><div><p class="section-kicker">辨識文字</p><h3>作文內容與標記</h3></div><span class="pill">可直接修訂</span></div>
+            <div id="annotatedEssay" class="annotated-essay" contenteditable="true" spellcheck="true" aria-label="辨識出的作文文字"></div>
+            <p class="edit-hint">你可以直接在這裡修正 OCR 辨識錯字；再按「重新分析文字」即可更新結果。</p>
+            <button class="text-button" id="reanalyzeButton" type="button">↻ 重新分析文字</button>
+          </article>
+          <article class="panel issues-panel">
+            <div class="panel-heading"><div><p class="section-kicker">逐項校對</p><h3>錯誤與訂正建議</h3></div><span class="issue-badge" id="issueBadge">0 項</span></div>
+            <div id="issueList" class="issue-list"></div>
+          </article>
+        </div>
+
+        <div class="review-grid">
+          <article class="panel teacher-panel"><p class="section-kicker">整體評語</p><h3 id="overallTitle">—</h3><p id="overallComment" class="overall-comment"></p><div class="strengths-next"><div><b>寫作優勢</b><ul id="strengthList"></ul></div><div><b>下一步建議</b><ul id="nextList"></ul></div></div></article>
+          <article class="panel rubric-panel"><p class="section-kicker">評分參考</p><h3>四面向分析</h3><div id="rubricList" class="rubric-list"></div></article>
+        </div>
+      </section>
+    </main>
+
+    <template id="issueTemplate"><article class="issue"><span class="issue-type"></span><div><p class="issue-original"></p><p class="issue-message"></p><p class="issue-suggestion"></p></div></article></template>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>
