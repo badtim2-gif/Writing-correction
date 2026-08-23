@@ -1,7 +1,12 @@
 /* global pdfjsLib, Tesseract */
-const state = { file: null, topicImageFile: null, topicImageUrl: '', text: '', issues: [], ocrConfidence: null, ocrRotations: [], inputSource: '', topic: '', maxScore: 20, level: 'senior' };
+const state = { file: null, topicImageFile: null, topicImageUrl: '', text: '', issues: [], ocrConfidence: null, ocrRotations: [], inputSource: '', topic: '', topicImageDescription: '', maxScore: 20, level: 'senior' };
 const $ = (selector) => document.querySelector(selector);
 const escapeHtml = (value) => value.replace(/[&<>'"]/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[char]));
+
+function getPromptDescription() {
+  const prompt = state.topic || `看圖寫作題目：${state.topicImageFile?.name || '已上傳圖片'}`;
+  return state.topicImageDescription ? `${prompt}（圖片說明：${state.topicImageDescription}）` : prompt;
+}
 
 if (window.pdfjsLib) pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
 
@@ -218,7 +223,7 @@ function calculateEvaluation(text, issues) {
 }
 
 function renderEvaluation(evaluation) {
-  const promptDescription = state.topic || `看圖寫作題目：${state.topicImageFile?.name || '已上傳圖片'}`;
+  const promptDescription = getPromptDescription();
   const correctedPages = state.ocrRotations.map((degrees, index) => degrees ? `第 ${index + 1} 頁 ${degrees}°` : '').filter(Boolean);
   const rotationDescription = correctedPages.length ? ` · 已校正：${correctedPages.join('、')}` : '';
   $('#resultMeta').textContent = `${promptDescription} · ${({ junior: '國中', senior: '高中', college: '大專' }[state.level])} · 滿分 ${state.maxScore} 分${rotationDescription}`;
@@ -246,7 +251,7 @@ function showResults() { $('#processing').classList.add('hidden'); $('#results')
 
 $('#essayForm').addEventListener('submit', async (event) => {
   event.preventDefault();
-  state.topic = $('#topic').value.trim(); state.maxScore = Number($('#maxScore').value) || 20; state.level = $('#level').value;
+  state.topic = $('#topic').value.trim(); state.topicImageDescription = $('#topicImageDescription').value.trim(); state.maxScore = Number($('#maxScore').value) || 20; state.level = $('#level').value;
   if (!state.topic && !state.topicImageFile) { $('#formError').textContent = '請輸入文字作文題目，或上傳一張看圖寫作題目圖片。'; return; }
   const pastedText = $('#pastedEssay').value.trim();
   if (!state.file && !pastedText) { $('#formError').textContent = '請上傳學生作文掃描 PDF，或直接貼上已辨識的英文作文文字。'; return; }
@@ -269,11 +274,11 @@ $('#reanalyzeButton').addEventListener('click', async () => {
   try { await analyseText(text, $('#cloudCheck').checked); showResults(); } catch (error) { alert(error.message); $('#processing').classList.add('hidden'); } finally { $('#reanalyzeButton').disabled = false; }
 });
 
-$('#newButton').addEventListener('click', () => { $('#results').classList.add('hidden'); $('#stepTwo').classList.remove('active'); $('#stepThree').classList.remove('active'); $('#essayForm').reset(); $('#maxScore').value = 20; setFile(null); setTopicImage(null); state.topic = ''; state.text = ''; state.issues = []; state.ocrRotations = []; state.inputSource = ''; window.scrollTo({ top: 0, behavior: 'smooth' }); });
+$('#newButton').addEventListener('click', () => { $('#results').classList.add('hidden'); $('#stepTwo').classList.remove('active'); $('#stepThree').classList.remove('active'); $('#essayForm').reset(); $('#maxScore').value = 20; setFile(null); setTopicImage(null); state.topic = ''; state.topicImageDescription = ''; state.text = ''; state.issues = []; state.ocrRotations = []; state.inputSource = ''; window.scrollTo({ top: 0, behavior: 'smooth' }); });
 $('#copyButton').addEventListener('click', async () => {
   const evaluation = calculateEvaluation(state.text, state.issues);
   const issueText = state.issues.map((item, index) => `${index + 1}. ${item.original}：${item.message} ${item.suggestion}`).join('\n');
-  const promptDescription = state.topic || `看圖寫作題目：${state.topicImageFile?.name || '已上傳圖片'}`;
+  const promptDescription = getPromptDescription();
   const report = `英文作文批改回饋\n題目：${promptDescription}\n建議分數：${evaluation.low}–${evaluation.high} / ${state.maxScore}\n\n整體評語：${evaluation.comment}\n\n錯誤與建議：\n${issueText || '未發現明確的表層語言錯誤。'}`;
   try { await navigator.clipboard.writeText(report); $('#copyButton').textContent = '已複製'; setTimeout(() => { $('#copyButton').textContent = '複製回饋'; }, 1600); } catch { alert('無法自動複製，請手動選取內容。'); }
 });
