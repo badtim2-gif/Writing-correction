@@ -1,284 +1,494 @@
-/* global pdfjsLib, Tesseract */
-const state = { file: null, topicImageFile: null, topicImageUrl: '', text: '', issues: [], ocrConfidence: null, ocrRotations: [], inputSource: '', topic: '', topicImageDescription: '', maxScore: 20, level: 'senior' };
-const $ = (selector) => document.querySelector(selector);
-const escapeHtml = (value) => value.replace(/[&<>'"]/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[char]));
-
-function getPromptDescription() {
-  const prompt = state.topic || `看圖寫作題目：${state.topicImageFile?.name || '已上傳圖片'}`;
-  return state.topicImageDescription ? `${prompt}（圖片說明：${state.topicImageDescription}）` : prompt;
+/* global Scans, Review */
+const $ = id => document.getElementById(id);
+const val = id => $(id).value.trim();
+const set = (id,text) => { $(id).textContent = text; };
+const show = (id,visible) => { $(id).hidden = !visible; };
+const bind = (id,handler) => { $(id).onclick = handler; };
+function element(tag,text,className='') {
+  const el = document.createElement(tag);
+  el.textContent = text;
+  el.className = className;
+  return el;
 }
-
-if (window.pdfjsLib) pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
-
-function setProgress(percent, kicker, title, detail) {
-  $('#processKicker').textContent = kicker;
-  $('#processTitle').textContent = title;
-  $('#processDetail').textContent = detail;
-  $('#progressBar').style.width = `${Math.max(0, Math.min(100, percent))}%`;
-  $('#progressText').textContent = `${Math.round(percent)}%`;
+function notice(text='') {
+  set('notice',text);
+  show('notice',!!text);
+  if (text) $('notice').scrollIntoView({block:'center'});
 }
-
-function setFile(file) {
-  state.file = file || null;
-  $('#fileName').textContent = file ? `${file.name} · ${(file.size / 1024 / 1024).toFixed(2)} MB` : '尚未選擇檔案';
-  $('#formError').textContent = '';
+function screen(id) {
+  const titles = {setup:'建立批改作業',proof:'核對作文原文',results:'學生作文回饋'};
+  Object.keys(titles).forEach((name,index) => {
+    show(name,id===name);
+    const step = $('steps').children[index];
+    if (id===name) step.setAttribute('aria-current','step');
+    else step.removeAttribute('aria-current');
+  });
+  notice();
+  set('title',titles[id]);
+  $('title').focus({preventScroll:true});
+  window.scrollTo(0,0);
 }
-
-function setTopicImage(file) {
-  if (state.topicImageUrl) URL.revokeObjectURL(state.topicImageUrl);
-  state.topicImageFile = null; state.topicImageUrl = '';
-  $('#topicImageName').textContent = '尚未選擇圖片';
-  $('#topicImagePreview').classList.add('hidden'); $('#topicImagePreviewImg').removeAttribute('src');
-  if (!file) return;
-  if (!file.type.startsWith('image/')) { $('#formError').textContent = '題目圖片請上傳 JPG、PNG 或 WebP 格式。'; return; }
-  state.topicImageFile = file; state.topicImageUrl = URL.createObjectURL(file);
-  $('#topicImageName').textContent = file.name; $('#topicImagePreviewImg').src = state.topicImageUrl;
-  $('#topicImagePreview').classList.remove('hidden'); $('#formError').textContent = '';
+function select(id,value) {
+  for (const button of $(id).children) button.setAttribute('aria-pressed',button.dataset.value===value);
 }
-
-function rotateCanvasClockwise(source, degrees) {
-  const angle = ((Math.round(degrees) % 360) + 360) % 360;
-  if (!angle) return source;
-  const canvas = document.createElement('canvas');
-  canvas.width = angle === 90 || angle === 270 ? source.height : source.width;
-  canvas.height = angle === 90 || angle === 270 ? source.width : source.height;
-  const context = canvas.getContext('2d', { willReadFrequently: true });
-  context.translate(canvas.width / 2, canvas.height / 2);
-  context.rotate((angle * Math.PI) / 180);
-  context.drawImage(source, -source.width / 2, -source.height / 2);
-  return canvas;
+function toggle(id,fn) {
+  $(id).onclick = e => {
+    const value = e.target.closest('button')?.dataset.value;
+    if (value) { select(id,value); fn(value); }
+  };
 }
-
-function ocrQuality(result) {
-  const text = result.data.text || '';
-  const words = text.match(/\b[A-Za-z]{2,}\b/g) || [];
-  const letters = (text.match(/[A-Za-z]/g) || []).length;
-  const meaningfulRatio = letters / Math.max(text.replace(/\s/g, '').length, 1);
-  return (result.data.confidence || 0) + Math.min(words.length * 2, 55) + meaningfulRatio * 35;
+function panel(id,value) {
+  select(id,value);
+  for (const btn of $(id).children) $(btn.dataset.value).classList.toggle('off',btn.dataset.value!==value);
 }
-
-async function recognizeBestOrientation(worker, source, detectedDegrees) {
-  const firstRotation = [90, 180, 270].includes(detectedDegrees) ? detectedDegrees : 0;
-  let bestRotation = firstRotation;
-  let bestResult = await worker.recognize(rotateCanvasClockwise(source, firstRotation));
-  let bestQuality = ocrQuality(bestResult);
-  if ((bestResult.data.confidence || 0) >= 70) return { result: bestResult, rotation: bestRotation };
-
-  for (const rotation of [0, 90, 180, 270]) {
-    if (rotation === firstRotation) continue;
-    const result = await worker.recognize(rotateCanvasClockwise(source, rotation));
-    const quality = ocrQuality(result);
-    if (quality > bestQuality) { bestResult = result; bestRotation = rotation; bestQuality = quality; }
+for (const id of ['proofTabs','reviewTabs']) toggle(id,value=>panel(id,value));
+let pictureUrl = '', file, pictureMode=false, pdfMode=false;
+let scans, currentPage, zoom, task, assignment, original, draft, version, editing;
+const historyStack = [];
+function choosePicture(image) {
+  if (pictureUrl) URL.revokeObjectURL(pictureUrl);
+  pictureUrl='';
+  for (const id of ['thumb','large','resultImg']) $(id).removeAttribute('src');
+  set('imageName','');
+  show('preview',false);
+  show('imageZone',true);
+  if (!image) { $('topicImage').value=''; return; }
+  if (!['image/png','image/jpeg','image/webp'].includes(image.type)) {
+    notice('請選擇 JPG、PNG 或 WebP 圖片。');
+    return;
   }
-  return { result: bestResult, rotation: bestRotation };
+  notice();
+  pictureUrl=URL.createObjectURL(image);
+  $('thumb').src=pictureUrl;
+  set('imageName',image.name);
+  show('preview',true);
+  show('imageZone',false);
 }
-
-$('#pdfFile').addEventListener('change', (event) => setFile(event.target.files[0]));
-$('#topicImage').addEventListener('change', (event) => setTopicImage(event.target.files[0]));
-['dragenter', 'dragover'].forEach((eventName) => $('#dropZone').addEventListener(eventName, (event) => { event.preventDefault(); $('#dropZone').classList.add('dragging'); }));
-['dragleave', 'drop'].forEach((eventName) => $('#dropZone').addEventListener(eventName, (event) => { event.preventDefault(); $('#dropZone').classList.remove('dragging'); }));
-$('#dropZone').addEventListener('drop', (event) => {
-  const file = [...event.dataTransfer.files].find((item) => item.type === 'application/pdf' || item.name.toLowerCase().endsWith('.pdf'));
-  if (file) { $('#pdfFile').files = event.dataTransfer.files; setFile(file); }
-  else $('#formError').textContent = '請上傳 PDF 格式的作文掃描檔。';
+$('thumb').onerror=()=>{ choosePicture(null); notice('無法讀取題目圖片，請重新選擇。'); };
+$('topicImage').onchange=e=>choosePicture(e.target.files[0]);
+bind('removeImage',()=>choosePicture(null));
+for (const button of document.querySelectorAll('.imageButton')) {
+  button.onclick=()=>{ $('large').src=pictureUrl; $('lightbox').showModal(); };
+}
+function choosePdf(pdf) {
+  notice();
+  file=null;
+  if (pdf && !/\.pdf$/i.test(pdf.name) && pdf.type!=='application/pdf') notice('請選擇 PDF 格式的檔案。');
+  else file=pdf;
+  set('fileName',file ? file.name+' · '+(file.size/1048576).toFixed(2)+' MB' : '支援多頁與自動轉正');
+  show('removePdf',!!file);
+  $('pdfFile').value='';
+}
+$('pdfFile').onchange=e=>choosePdf(e.target.files[0]);
+$('dropZone').ondragover=e=>e.preventDefault();
+$('dropZone').ondrop=e=>{ e.preventDefault(); choosePdf(e.dataTransfer.files[0]); };
+bind('removePdf',()=>choosePdf(null));
+toggle('promptMode',value=>{
+  notice();
+  pictureMode=value==='image';
+  show('textPrompt',!pictureMode);
+  show('imagePrompt',pictureMode);
+  $('topic').required=!pictureMode;
 });
+function source(value) {
+  notice();
+  pdfMode=value==='pdf';
+  show('pastePanel',!pdfMode);
+  show('wordCount',!pdfMode);
+  show('pdfPanel',pdfMode);
+  $('pastedEssay').required=!pdfMode;
+  set('startButton',pdfMode?'讀取 PDF 並核對 →':'開始批改 →');
+}
+toggle('sourceMode',source);
+$('pastedEssay').oninput=()=>set('wordCount',Review.words(val('pastedEssay')).length+' 字');
+$('target').oninput=()=>set('threshold','少於 '+Math.max(3,Math.ceil(Number(val('target'))/4))+' 個英文單字時，只校對並暫停估分。');
+$('level').onchange=()=>{
+  $('target').value={junior:80,senior:120,college:170}[val('level')];
+  $('target').oninput();
+};
+$('target').oninput();
 
-async function recognisePdf(file) {
-  if (!window.pdfjsLib || !window.Tesseract) throw new Error('OCR 工具尚未載入。請確認網路連線後重新整理頁面。');
-  setProgress(4, '正在讀取掃描檔', '準備辨識作文', 'PDF 將只在目前瀏覽器轉換為圖片。');
-  const pdfDocument = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
-  let fullText = '';
-  let confidenceTotal = 0;
-  state.ocrRotations = [];
-  let activePage = 1;
-  setProgress(7, '正在準備 OCR', '自動校正掃描方向', '偵測每頁文字方向後，再進行英文辨識。');
-  const worker = await Tesseract.createWorker('eng', 1, { legacyCore: true, legacyLang: true, logger: (message) => {
-    if (message.status === 'recognizing text' && message.progress) {
-      const start = 8 + ((activePage - 1) / pdfDocument.numPages) * 65;
-      setProgress(start + message.progress * (65 / pdfDocument.numPages), `正在辨識第 ${activePage} / ${pdfDocument.numPages} 頁`, '自動校正掃描方向並擷取文字', `辨識進度 ${Math.round(message.progress * 100)}%`);
-    }
-  }});
+// Only the current operation can commit its result. Cancellation also stops the OCR worker.
+async function run(label,work,done,timeout=180000) {
+  if (task) return;
+  const controller=new AbortController();
+  const job={signal:controller.signal, status:msg=>{ if (task===job) set('progress',msg); },
+    fail:msg=>controller.abort(Error(msg))};
+  task=job;
+  notice();
+  job.status(label);
+  $('busy').showModal();
+  const timer=setTimeout(()=>job.fail('處理逾時，請重試或改用貼上文字。'),timeout);
+  $('cancel').onclick=()=>controller.abort();
+  $('busy').oncancel=e=>{e.preventDefault();controller.abort();};
+  const stopped=new Promise((_,reject)=>job.signal.addEventListener('abort',()=>reject(job.signal.reason),{once:true}));
   try {
-    for (let pageNumber = 1; pageNumber <= pdfDocument.numPages; pageNumber += 1) {
-      activePage = pageNumber;
-      const start = 8 + ((pageNumber - 1) / pdfDocument.numPages) * 65;
-      setProgress(start, `正在辨識第 ${pageNumber} / ${pdfDocument.numPages} 頁`, '自動校正掃描方向並擷取文字', '正在偵測 90°、180°、270° 的掃描方向。');
-      const page = await pdfDocument.getPage(pageNumber);
-      const viewport = page.getViewport({ scale: 2.15 });
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.ceil(viewport.width); canvas.height = Math.ceil(viewport.height);
-      await page.render({ canvasContext: canvas.getContext('2d', { willReadFrequently: true }), viewport }).promise;
-      let rotationDegrees = 0;
-      try {
-        const detection = await worker.detect(canvas);
-        const detectedDegrees = Math.round(Number(detection.data.orientation_degrees) || 0);
-        if ([90, 180, 270].includes(detectedDegrees)) rotationDegrees = detectedDegrees;
-      } catch { /* 文字太少而無法判斷方向時，維持原始頁面辨識。 */ }
-      const directionDetail = rotationDegrees ? `已偵測到需順時針校正 ${rotationDegrees}°，正在辨識文字。` : '正在檢查正向文字辨識品質。';
-      setProgress(start, `正在辨識第 ${pageNumber} / ${pdfDocument.numPages} 頁`, '自動校正掃描方向並擷取文字', directionDetail);
-      const recognized = await recognizeBestOrientation(worker, canvas, rotationDegrees);
-      state.ocrRotations.push(recognized.rotation);
-      const result = recognized.result;
-      fullText += `${pageNumber > 1 ? '\n\n' : ''}${result.data.text.trim()}`;
-      confidenceTotal += result.data.confidence || 0;
-    }
-  } finally { await worker.terminate(); }
-  state.ocrConfidence = Math.round(confidenceTotal / pdfDocument.numPages);
-  return fullText.replace(/\n{3,}/g, '\n\n').trim();
-}
-
-function localIssues(text) {
-  const issues = [];
-  const patterns = [
-    { re: /\bi\b/g, category: 'grammar', message: '英文第一人稱代名詞 I 必須大寫。', suggestion: '改為：I' },
-    { re: /\b(a|an)\s+([aeiouAEIOU])/g, category: 'grammar', message: '冠詞 a / an 的選用可能不符合後方單字的發音。', suggestion: '請檢查應使用 a 或 an。' },
-    { re: /\b(dont|cant|wont|isnt|arent|didnt|doesnt|im)\b/gi, category: 'spelling', message: '縮寫通常需要撇號。', suggestion: '例如：don’t、can’t、won’t、isn’t。' },
-    { re: /\s+([,.!?;:])/g, category: 'punctuation', message: '標點符號前不需要空格。', suggestion: '刪除標點符號前的空格。' },
-    { re: /([.!?])\s*([a-z])/g, category: 'punctuation', message: '完整句結束後，新句通常應以大寫字母開頭。', suggestion: '檢查句首大寫與標點。' },
-    { re: /\bvery\s+(good|bad|big|small|beautiful|interesting)\b/gi, category: 'style', message: '可使用更精確的形容詞，讓表達更具體。', suggestion: '例如以 excellent、harmful、enormous、fascinating 等字替換。' }
-  ];
-  patterns.forEach((pattern) => {
-    for (const match of text.matchAll(pattern.re)) issues.push({ offset: match.index, length: match[0].length, original: match[0], category: pattern.category, message: pattern.message, suggestion: pattern.suggestion });
-  });
-  return issues;
-}
-
-async function languageToolIssues(text) {
-  const body = new URLSearchParams({ text, language: 'en-US', enabledOnly: 'false' });
-  const response = await fetch('https://api.languagetool.org/v2/check', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body });
-  if (!response.ok) throw new Error('雲端英文校對服務暫時無法使用。');
-  const data = await response.json();
-  return data.matches.slice(0, 80).map((match) => {
-    const categoryName = match.rule?.category?.id || '';
-    const issueType = /PUNCTUATION|TYPOGRAPHY/.test(categoryName) ? 'punctuation' : /TYPOS|CASING|MISSPELLING/.test(categoryName) ? 'spelling' : 'grammar';
-    const replacement = match.replacements?.[0]?.value;
-    return { offset: match.offset, length: match.length, original: text.slice(match.offset, match.offset + match.length), category: issueType, message: match.message || '此處的英文用法可能需要調整。', suggestion: replacement ? `建議改為：${replacement}` : '請依上下文確認此處的表達方式。' };
-  });
-}
-
-function deDuplicateIssues(items) {
-  const seen = new Set();
-  return items.sort((a, b) => a.offset - b.offset || b.length - a.length).filter((item) => {
-    const key = `${item.offset}:${item.length}:${item.message}`;
-    if (seen.has(key)) return false; seen.add(key); return true;
-  }).filter((item, index, all) => !all.some((other, otherIndex) => otherIndex < index && item.offset < other.offset + other.length && other.offset <= item.offset));
-}
-
-function categoryLabel(category) { return ({ spelling: '拼字／大小寫', grammar: '文法／用字', punctuation: '標點符號', style: '表達建議' }[category] || '用法建議'); }
-
-function renderAnnotated(text, issues) {
-  let cursor = 0; let html = '';
-  issues.forEach((issue) => {
-    if (issue.offset < cursor) return;
-    html += escapeHtml(text.slice(cursor, issue.offset));
-    const segment = text.slice(issue.offset, issue.offset + issue.length);
-    html += `<mark class="error-mark error-${issue.category}" title="${escapeHtml(issue.message)}">${escapeHtml(segment)}</mark>`;
-    cursor = issue.offset + issue.length;
-  });
-  html += escapeHtml(text.slice(cursor));
-  $('#annotatedEssay').innerHTML = html || '未辨識到英文文字。你可以直接在此貼上或輸入作文內容。';
-}
-
-function renderIssues(issues) {
-  const list = $('#issueList'); list.innerHTML = '';
-  $('#issueBadge').textContent = `${issues.length} 項`;
-  if (!issues.length) { list.innerHTML = '<p class="no-issues">尚未發現明確的語言問題。仍建議老師依題意與內容深度進行確認。</p>'; return; }
-  const template = $('#issueTemplate');
-  issues.forEach((issue) => {
-    const node = template.content.cloneNode(true);
-    node.querySelector('.issue-type').classList.add(issue.category);
-    node.querySelector('.issue-type').textContent = categoryLabel(issue.category).slice(0, 1);
-    node.querySelector('.issue-original').textContent = `「${issue.original || '此處'}」 · ${categoryLabel(issue.category)}`;
-    node.querySelector('.issue-message').textContent = issue.message;
-    node.querySelector('.issue-suggestion').textContent = issue.suggestion;
-    list.appendChild(node);
-  });
-}
-
-function calculateEvaluation(text, issues) {
-  const words = (text.match(/[A-Za-z]+(?:['’][A-Za-z]+)?/g) || []).length;
-  const sentenceCount = Math.max(1, (text.match(/[.!?]+/g) || []).length);
-  const paragraphs = Math.max(1, text.split(/\n\s*\n/).filter(Boolean).length);
-  const density = issues.length / Math.max(words, 1);
-  const levelTarget = { junior: 80, senior: 120, college: 170 }[state.level];
-  const language = Math.max(28, Math.min(94, Math.round(93 - density * 230)));
-  const mechanics = Math.max(30, Math.min(95, Math.round(95 - issues.filter((issue) => issue.category === 'punctuation' || issue.category === 'spelling').length / Math.max(sentenceCount, 1) * 17)));
-  const organization = Math.max(42, Math.min(88, Math.round(58 + Math.min(paragraphs, 3) * 9 + (sentenceCount >= 4 ? 8 : 0))));
-  const content = Math.max(45, Math.min(86, Math.round(59 + Math.min(words / levelTarget, 1.25) * 20 + (words > 45 ? 4 : 0))));
-  const average = (language + mechanics + organization + content) / 4;
-  const centre = Math.max(1, Math.round(state.maxScore * average / 100));
-  const spread = Math.max(1, Math.round(state.maxScore * (issues.length > 8 ? .11 : .08)));
-  const low = Math.max(1, centre - spread); const high = Math.min(state.maxScore, centre + spread);
-  const title = average >= 82 ? '表現穩健，具備良好基礎' : average >= 66 ? '主旨可辨，仍有可提升空間' : '建議從句子正確性開始加強';
-  const grammarCount = issues.filter((issue) => issue.category === 'grammar').length;
-  const strength = [];
-  if (words >= levelTarget) strength.push('作文長度符合此程度的基本期待。'); else strength.push('已能以英文完成完整的寫作嘗試。');
-  if (sentenceCount >= 5) strength.push('有使用多個句子傳達想法。'); else strength.push('內容可作為進一步擴寫的基礎。');
-  const next = [];
-  if (grammarCount) next.push('優先逐句檢查主詞、動詞與時態是否一致。');
-  if (issues.some((issue) => issue.category === 'spelling')) next.push('完成後朗讀一次，特別核對拼字與大小寫。');
-  if (words < levelTarget) next.push(`可再補充例子或理由，目標至少 ${levelTarget} 字左右。`); else next.push('補充更具體的例子，讓論點更有說服力。');
-  const comment = `這篇作文共有 ${words} 個英文單字、約 ${sentenceCount} 個句子。${issues.length ? `系統標記了 ${issues.length} 個可優先修正的項目；修正後能明顯提升語言正確性。` : '目前未發現明確的表層語言錯誤，下一步可著重於論點的深度與例子的具體性。'} ${state.topic || state.topicImageFile ? '評分時也請確認內容是否有回應題目要求。' : ''}`;
-  return { words, sentenceCount, paragraphs, language, mechanics, organization, content, low, high, title, strength, next, comment, lengthNote: words >= levelTarget ? '長度達到建議基準' : `建議可發展至約 ${levelTarget} 字`, issueNote: issues.length ? `每百字約 ${Math.round(issues.length / Math.max(words, 1) * 100)} 項` : '表層錯誤不明顯' };
-}
-
-function renderEvaluation(evaluation) {
-  const promptDescription = getPromptDescription();
-  const correctedPages = state.ocrRotations.map((degrees, index) => degrees ? `第 ${index + 1} 頁 ${degrees}°` : '').filter(Boolean);
-  const rotationDescription = correctedPages.length ? ` · 已校正：${correctedPages.join('、')}` : '';
-  $('#resultMeta').textContent = `${promptDescription} · ${({ junior: '國中', senior: '高中', college: '大專' }[state.level])} · 滿分 ${state.maxScore} 分${rotationDescription}`;
-  $('#scoreRange').textContent = `${evaluation.low}–${evaluation.high}`; $('#scoreOutOf').textContent = `/ ${state.maxScore}`;
-  $('#scoreRationale').textContent = '依文字長度、組織、語言及錯誤密度估算'; $('#wordCount').textContent = evaluation.words; $('#lengthNote').textContent = evaluation.lengthNote; $('#issueCount').textContent = state.issues.length; $('#issueNote').textContent = evaluation.issueNote;
-  if (state.inputSource === 'pasted') { $('#ocrConfidence').textContent = '直接貼上'; $('#ocrConfidenceUnit').textContent = ''; $('#ocrConfidenceNote').textContent = '略過本機 OCR，直接校對文字'; }
-  else { $('#ocrConfidence').textContent = state.ocrConfidence ?? '—'; $('#ocrConfidenceUnit').textContent = '%'; $('#ocrConfidenceNote').textContent = '掃描清晰度會影響結果'; }
-  $('#overallTitle').textContent = evaluation.title; $('#overallComment').textContent = evaluation.comment;
-  $('#strengthList').innerHTML = evaluation.strength.map((item) => `<li>${escapeHtml(item)}</li>`).join(''); $('#nextList').innerHTML = evaluation.next.map((item) => `<li>${escapeHtml(item)}</li>`).join('');
-  const rubric = [{ name: '內容與切題性', value: evaluation.content }, { name: '組織與連貫性', value: evaluation.organization }, { name: '語言與用字', value: evaluation.language }, { name: '拼字與標點', value: evaluation.mechanics }];
-  $('#rubricList').innerHTML = rubric.map((item) => `<div class="rubric-item"><div><span>${item.name}</span><b>${item.value} / 100</b></div><div class="rubric-track"><span style="width:${item.value}%"></span></div></div>`).join('');
-}
-
-async function analyseText(text, useCloud) {
-  const cleanText = text.trim(); if (!cleanText) throw new Error('沒有辨識到英文文字。請確認掃描品質，或直接在辨識文字區輸入作文。');
-  setProgress(78, '正在校對英文', '找出拼字、文法與標點問題', useCloud ? '正使用雲端英文校對服務補強分析。' : '正使用本機規則進行初步分析。');
-  const local = localIssues(cleanText);
-  let cloud = [];
-  if (useCloud) { try { cloud = await languageToolIssues(cleanText); } catch (error) { $('#formError').textContent = '雲端校對暫時無法使用，已改採本機初步分析。'; } }
-  state.text = cleanText; state.issues = deDuplicateIssues([...cloud, ...local]);
-  renderAnnotated(cleanText, state.issues); renderIssues(state.issues); renderEvaluation(calculateEvaluation(cleanText, state.issues));
-}
-
-function showResults() { $('#processing').classList.add('hidden'); $('#results').classList.remove('hidden'); $('#stepTwo').classList.add('active'); $('#stepThree').classList.add('active'); $('#results').scrollIntoView({ behavior: 'smooth', block: 'start' }); }
-
-$('#essayForm').addEventListener('submit', async (event) => {
-  event.preventDefault();
-  state.topic = $('#topic').value.trim(); state.topicImageDescription = $('#topicImageDescription').value.trim(); state.maxScore = Number($('#maxScore').value) || 20; state.level = $('#level').value;
-  if (!state.topic && !state.topicImageFile) { $('#formError').textContent = '請輸入文字作文題目，或上傳一張看圖寫作題目圖片。'; return; }
-  const pastedText = $('#pastedEssay').value.trim();
-  if (!state.file && !pastedText) { $('#formError').textContent = '請上傳學生作文掃描 PDF，或直接貼上已辨識的英文作文文字。'; return; }
-  if (state.file && state.file.type && state.file.type !== 'application/pdf' && !state.file.name.toLowerCase().endsWith('.pdf')) { $('#formError').textContent = '請上傳 PDF 格式的檔案。'; return; }
-  $('#formError').textContent = ''; $('#processing').classList.remove('hidden'); $('#results').classList.add('hidden'); $('#startButton').disabled = true;
-  try {
-    const usePastedText = Boolean(pastedText);
-    state.inputSource = usePastedText ? 'pasted' : 'pdf';
-    if (usePastedText) { state.ocrConfidence = null; state.ocrRotations = []; setProgress(66, '已取得貼上文字', '略過本機 OCR', '正在進行英文校對與評分。'); }
-    const text = usePastedText ? pastedText : await recognisePdf(state.file);
-    await analyseText(text, $('#cloudCheck').checked); setProgress(100, '批改完成', '已完成作文回饋', '你可以修正辨識文字後再次分析。'); showResults();
+    const result=await Promise.race([work(job),stopped]);
+    job.signal.throwIfAborted();
+    done(result);
+  } catch (e) {
+    if (job.loading) job.loading.destroy().catch(()=>{});
+    const messages={AbortError:'已取消處理。',PasswordException:'請先解除 PDF 密碼再上傳。',InvalidPDFException:'PDF 內容損毀，請重新選擇。'};
+    notice(messages[e.name] || (/[\u3400-\u9fff]/.test(e.message)?e.message:'無法完成處理，請檢查網路或改用貼上文字。'));
+  } finally {
+    clearTimeout(timer);
+    task=null;
+    job.worker?.terminate();
+    $('busy').close();
   }
-  catch (error) { $('#processing').classList.add('hidden'); $('#formError').textContent = error.message || '處理檔案時發生問題，請換一份清晰的 PDF 後再試。'; }
-  finally { $('#startButton').disabled = false; }
+}
+function releaseScans() {
+  scans?.doc.destroy().catch(()=>{});
+  scans=null;
+  $('sheet').replaceChildren();
+  $('pages').replaceChildren();
+  $('pageText').value='';
+}
+$('setup').onsubmit=e=>{
+  e.preventDefault();
+  if (pictureMode && !pictureUrl) return notice('請上傳看圖寫作的題目圖片。');
+  if (!pictureMode && !val('topic')) return notice('請輸入作文題目。');
+  if (pdfMode && !file) return notice('請選擇學生作文 PDF。');
+  if (!pdfMode && !val('pastedEssay')) return notice('請貼上學生英文作文。');
+  assignment={
+    topic:pictureMode?'看圖寫作 · '+$('imageName').textContent:val('topic'),
+    description:pictureMode?val('topicImageDescription'):'',
+    level:$('level').selectedOptions[0].textContent,
+    max:Number(val('maxScore')),target:Number(val('target')),
+    student:['className','seat','student'].map(id=>val(id)).filter(Boolean).join(' · ')
+  };
+  if (!pdfMode) return start(val('pastedEssay'),'直接貼上');
+  run('正在讀取 PDF',job=>Scans.read(file,job),result=>{
+    scans=result;
+    screen('proof');
+    viewPage(0);
+  },600000);
+};
+const weak = p => (p.confidence!==null && p.confidence<70) || Review.noisy(p.text);
+function proofCounts() {
+  const list=scans.pages;
+  const low=list.filter(weak).map(p=>p.number);
+  const page=list[currentPage];
+  $('pages').options[currentPage].text='第 '+page.number+' 頁'+(weak(page)?' · 請核對':'');
+  set('proofNote','共 '+Review.words(list.map(p=>p.text).join(' ')).length+' 字'+(low.length?' · 請特別核對第 '+low.join('、')+' 頁':''));
+}
+function previewCanvas() {
+  const page=scans.pages[currentPage];
+  const index=currentPage;
+  const angle=page.angle;
+  const doc=scans.doc;
+  set('sheet','讀取中…');
+  Scans.render(doc,page.number,angle).then(canvas=>{
+    if (doc!==scans?.doc || index!==currentPage || angle!==page.angle) return;
+    canvas.style.width=zoom+'%';
+    $('sheet').replaceChildren(canvas);
+  }).catch(()=>{if (doc===scans?.doc) set('sheet','無法顯示本頁，請重新讀取 PDF。');});
+}
+function viewPage(index) {
+  currentPage=index;
+  const p=scans.pages[index];
+  zoom=100;
+  set('zoom','100%');
+  $('pages').replaceChildren(...scans.pages.map((page,i)=>new Option('第 '+page.number+' 頁'+(weak(page)?' · 請核對':''),i)));
+  $('pages').value=index;
+  $('prev').disabled=index===0;
+  $('next').disabled=index===scans.pages.length-1;
+  $('pageText').value=p.text;
+  set('confidence',(p.confidence===null?'直接擷取 PDF 文字':'辨識信心 '+p.confidence+'%')+' · 轉向 '+p.angle+'°'+(weak(p)?' · 辨識可能有誤，請核對本頁。':''));
+  proofCounts();
+  previewCanvas();
+  panel('proofTabs','scan');
+}
+$('pageText').oninput=e=>{scans.pages[currentPage].text=e.target.value;proofCounts();};
+$('pages').onchange=e=>viewPage(Number(e.target.value));
+bind('prev',()=>viewPage(currentPage-1));
+bind('next',()=>viewPage(currentPage+1));
+for (const id of ['plus','minus']) bind(id,()=>{
+  zoom=Math.min(300,Math.max(50,zoom+(id==='plus'?25:-25)));
+  set('zoom',zoom+'%');
+  const canvas=$('sheet').querySelector('canvas');
+  if (canvas) canvas.style.width=zoom+'%';
 });
-
-$('#reanalyzeButton').addEventListener('click', async () => {
-  const text = $('#annotatedEssay').innerText;
-  $('#processing').classList.remove('hidden'); $('#reanalyzeButton').disabled = true;
-  try { await analyseText(text, $('#cloudCheck').checked); showResults(); } catch (error) { alert(error.message); $('#processing').classList.add('hidden'); } finally { $('#reanalyzeButton').disabled = false; }
+bind('rotate',()=>{
+  const p=scans.pages[currentPage];
+  p.angle=(p.angle+90)%360;
+  viewPage(currentPage);
 });
-
-$('#newButton').addEventListener('click', () => { $('#results').classList.add('hidden'); $('#stepTwo').classList.remove('active'); $('#stepThree').classList.remove('active'); $('#essayForm').reset(); $('#maxScore').value = 20; setFile(null); setTopicImage(null); state.topic = ''; state.topicImageDescription = ''; state.text = ''; state.issues = []; state.ocrRotations = []; state.inputSource = ''; window.scrollTo({ top: 0, behavior: 'smooth' }); });
-$('#copyButton').addEventListener('click', async () => {
-  const evaluation = calculateEvaluation(state.text, state.issues);
-  const issueText = state.issues.map((item, index) => `${index + 1}. ${item.original}：${item.message} ${item.suggestion}`).join('\n');
-  const promptDescription = getPromptDescription();
-  const report = `英文作文批改回饋\n題目：${promptDescription}\n建議分數：${evaluation.low}–${evaluation.high} / ${state.maxScore}\n\n整體評語：${evaluation.comment}\n\n錯誤與建議：\n${issueText || '未發現明確的表層語言錯誤。'}`;
-  try { await navigator.clipboard.writeText(report); $('#copyButton').textContent = '已複製'; setTimeout(() => { $('#copyButton').textContent = '複製回饋'; }, 1600); } catch { alert('無法自動複製，請手動選取內容。'); }
+bind('retry',()=>{
+  const page=scans.pages[currentPage];
+  if (page.text && !window.confirm('重新辨識會取代本頁文字，確定繼續？')) return;
+  run('準備重新辨識',job=>Scans.recognize(scans.doc,page.number,job,page.angle),result=>{
+    scans.pages[currentPage]=result;
+    viewPage(currentPage);
+  });
 });
+bind('back',()=>{releaseScans();screen('setup');});
+bind('confirm',()=>{
+  const text=scans.pages.map(p=>p.text.trim()).filter(Boolean).join('\n\n');
+  if (!text) return notice('請補上辨識文字，或返回設定直接貼上。');
+  const rotations=scans.pages.filter(p=>p.angle).map(p=>'第 '+p.number+' 頁 '+p.angle+'°');
+  start(text,'PDF 已核對 · '+scans.pages.length+' 頁'+(rotations.length?' · '+rotations.join('、'):''));
+  releaseScans();
+});
+function analyse(text,extra=[],source='本機校對') {
+  return {text,issues:Review.analyse(text,extra),source};
+}
+function start(text,source) {
+  original=analyse(text);
+  draft=null;
+  version='original';
+  assignment.source=source;
+  $('grade').max=assignment.max;
+  $('grade').placeholder='0 至 '+assignment.max+' 分';
+  set('meta',assignment.level+' · 滿分 '+assignment.max+' 分 · 建議 '+assignment.target+' 字 · '+source);
+  set('prompt',assignment.topic);
+  set('description',assignment.description);
+  set('studentInfo',assignment.student);
+  show('picture',pictureMode);
+  if (pictureMode) $('resultImg').src=pictureUrl;
+  screen('results');
+  panel('reviewTabs','essay');
+  redraw();
+}
+const active = () => version==='draft'?draft:original;
+const evaluate = () => Review.evaluate(original.text,original.issues,assignment.target,assignment.max);
+function summarize(score) {
+  return score.count+' 字 · 約 '+score.sentences+' 句 · '+score.paragraphs+' 段 · '+score.errors+' 處待檢查 · '+original.source;
+}
+function updateScore() {
+  const score=evaluate();
+  set('scoreRange',score.range?score.range+' / '+assignment.max:'暫不估分');
+  set('scoreReason',score.reason || '切題性由教師確認');
+  set('summary',summarize(score));
+  const strengths=[];
+  if (!score.reason) {
+    if (score.count>=assignment.target) strengths.push('達到建議篇幅');
+    if (score.paragraphs>=2) strengths.push('有分段呈現想法');
+    if (!score.errors) strengths.push('本次校對未標出明確語言錯誤');
+  }
+  set('strength',strengths.length ? strengths.join('，')+'。':'');
+  $('advice').replaceChildren(...score.advice.map(t=>element('li',t)));
+}
+function lockEdit(value) {
+  editing=value;
+  for (const id of ['copyButton','print','cloudCheck','edit','filter']) $(id).disabled=value;
+  for (const btn of $('versions').children) btn.disabled=value;
+  $('undo').disabled=value || !historyStack.length;
+  show('editor',value);
+  show('annotatedEssay',!value);
+  $('issueList').inert=value;
+}
+function redraw() {
+  notice();
+  set('outputStatus','');
+  lockEdit(false);
+  select('versions',version);
+  const data=active();
+  set('stats',Review.words(data.text).length+' 字 · '+data.source);
+  set('feedback',version==='original'?'套用訂正會更新修訂稿，原稿文字會保留。':'正在檢視修訂稿。參考分數依學生原稿計算。');
+  updateScore();
+  drawIssues();
+}
+function focusIssue(id,pane) {
+  panel('reviewTabs',pane);
+  for (const el of document.querySelectorAll('.selected')) el.classList.remove('selected');
+  for (const prefix of ['mark','card']) $(prefix+id).classList.add('selected');
+  const target=$((pane==='issues'?'card':'mark')+id);
+  target.focus({preventScroll:true});
+  target.scrollIntoView({block:'center',behavior:'smooth'});
+}
+function action(title,fn) {
+  const b=element('button',title);
+  b.onclick=fn;
+  return b;
+}
+function drawIssues() {
+  const {text,issues}=active();
+  const essay=$('annotatedEssay'), list=$('issueList');
+  essay.replaceChildren();
+  list.replaceChildren();
+  let cursor=0;
+  issues.forEach((item,id)=>{
+    if (val('filter') && val('filter')!==item.category) return;
+    const {offset,original:token,category,replacement,message}=item;
+    essay.append(text.slice(cursor,offset));
+    const mark=action(token || '▴',()=>focusIssue(id,'issues'));
+    mark.className='mark '+category;
+    mark.title=message;
+    mark.id='mark'+id;
+    essay.append(mark);
+    cursor=offset+token.length;
+    const card=element('div','','card '+category);
+    card.id='card'+id;
+    card.tabIndex=-1;
+    const jump=action('「'+(token||'插入處')+'」 · '+Review.categories[category],()=>focusIssue(id,'essay'));
+    jump.className='jump';
+    card.append(jump,element('p',message));
+    if (typeof replacement==='string' && replacement!==token) {
+      card.append(element('p',replacement?'建議改為「'+replacement+'」':'建議刪除此處','fix'),
+        action('套用訂正',()=>applyIssue(item)));
+    }
+    card.append(action('忽略建議',()=>{
+      remember();
+      active().issues=issues.filter(i=>i!==item);
+      redraw();
+    }));
+    list.append(card);
+  });
+  essay.append(text.slice(cursor));
+  if (!list.childElementCount) list.append(element('p',issues.length?'目前分類沒有建議。':'目前沒有標記項目，請再確認內容與語意。'));
+}
+for (const [key,name] of Object.entries(Review.categories)) $('filter').add(new Option(name,key));
+$('filter').onchange=drawIssues;
+function remember() {
+  historyStack.push({original:{...original},draft:draft && {...draft},version});
+  if (historyStack.length>30) historyStack.shift();
+}
+bind('undo',()=>{
+  ({original,draft,version}=historyStack.pop());
+  redraw();
+});
+toggle('versions',value=>{
+  if (value==='draft' && !draft) draft={...original};
+  version=value;
+  redraw();
+});
+function applyIssue(item) {
+  const data=active();
+  if (version==='original' && draft && draft.text!==original.text) {
+    version='draft';
+    redraw();
+    set('feedback','已有修訂內容，請在修訂稿選取建議，避免覆寫先前修改。');
+    return;
+  }
+  remember();
+  const {offset,original:token,replacement}=item;
+  const next=data.text.slice(0,offset)+replacement+data.text.slice(offset+token.length);
+  const delta=replacement.length-token.length;
+  // Keep remaining findings aligned with the same text, including cloud suggestions.
+  draft={text:next,source:data.source.includes('修訂') ? data.source : data.source+'（已修訂）',
+    issues:data.issues.filter(i=>i!==item).map(i=>i.offset>offset?{...i,offset:i.offset+delta}:i)};
+  version='draft';
+  redraw();
+}
+bind('edit',()=>{
+  version='draft';
+  draft ||= {...original};
+  redraw();
+  panel('reviewTabs','essay');
+  lockEdit(true);
+  $('draftText').value=draft.text;
+  $('draftText').focus();
+  set('feedback','編輯中，請重新分析或取消編輯，再複製或列印。');
+});
+bind('discard',redraw);
+bind('reanalyzeButton',()=>{
+  if (!val('draftText')) return notice('請保留作文內容。');
+  remember();
+  draft=analyse(val('draftText'));
+  redraw();
+});
+bind('cloudCheck',()=>{
+  const {text}=active();
+  if (new TextEncoder().encode(text).length>20000) return notice('超過雲端單次校對上限，已保留目前結果。');
+  run('正在校對本稿',async job=>{
+    try {
+      const response=await fetch('https://api.languagetool.org/v2/check',{
+        method:'POST',signal:job.signal,body:new URLSearchParams({text,language:'en-US'})
+      });
+      if (!response.ok) throw Error();
+      const {matches}=await response.json();
+      return analyse(text,Review.cloud(text,matches),'本機及雲端校對');
+    } catch {
+      throw Error('雲端校對暫時無法使用，已保留原有結果。');
+    }
+  },data=>{
+    remember();
+    if (version==='original') original=data;
+    else draft=data;
+    redraw();
+  },15000);
+});
+function report() {
+  const output=$('report');
+  output.replaceChildren();
+  if (editing || !original || task || !$('grade').checkValidity()) {
+    set('report','請先完成分析，並確認核定分數在範圍內。');
+    return false;
+  }
+  const score=evaluate();
+  const lines=[];
+  function add(tag,text) {
+    if (!text) return;
+    output.append(element(tag,text));
+    lines.push(text);
+  }
+  add('h1','EssayLens ｜ 英文作文批改回饋');
+  add('p',assignment.student);
+  add('p',$('meta').textContent);
+  add('h2',assignment.topic);
+  add('p',assignment.description);
+  if (pictureMode) {
+    const img=element('img','');
+    img.src=pictureUrl;
+    output.append(img);
+  }
+  add('h2','教師核定 '+(val('grade')?val('grade')+' / '+assignment.max:'尚未核定')+'　·　切題性 '+val('relevance'));
+  add('p',val('comment'));
+  add('h2','原稿參考分數 '+(score.range?score.range+' / '+assignment.max:'暫不估分'));
+  add('p',summarize(score));
+  add('p',$('strength').textContent);
+  add('p',score.advice.join(' '));
+  for (const [title,data] of [['學生原稿',original],['修訂稿',draft]]) {
+    if (!data || (data===draft && data.text===original.text && data.issues===original.issues)) continue;
+    add('h2',title+' · '+data.source);
+    add('p',data.text);
+    if (!data.issues.length) add('p','目前沒有標記項目。');
+    data.issues.forEach((i,n)=>add('p',(n+1)+'. '+Review.categories[i.category]+'「'+(i.original||'插入處')+'」 '+i.message+
+      (typeof i.replacement==='string'?(i.replacement?' 建議改為「'+i.replacement+'」':' 建議刪除。'):'')));
+  }
+  return lines.join('\n\n');
+}
+window.onbeforeprint=report;
+bind('print',()=>{if ($('grade').reportValidity() && report()) window.print();});
+bind('copyButton',async()=>{
+  if (!$('grade').reportValidity()) return;
+  const text=report();
+  if (!text) return;
+  const owner=assignment;
+  try {
+    await navigator.clipboard.writeText(text);
+    if (assignment===owner) set('outputStatus','已複製完整文字回饋。');
+  } catch {
+    if (assignment!==owner) return;
+    const area=element('textarea',text);
+    area.readOnly=true;
+    set('outputStatus','無法自動複製，請手動複製下方文字。');
+    $('outputStatus').append(area);
+    area.select();
+  }
+});
+function reset(all) {
+  if (editing && !window.confirm('將捨棄尚未分析的修改，確定繼續？')) return;
+  if (all) {
+    $('setup').reset();
+    choosePicture(null);
+    $('promptMode').children[0].click();
+    $('sourceMode').children[0].click();
+    $('target').oninput();
+  }
+  choosePdf(null);
+  releaseScans();
+  historyStack.length=0;
+  original=draft=assignment=null;
+  editing=false;
+  for (const id of ['pastedEssay','student','className','seat','comment','grade','draftText','filter']) $(id).value='';
+  $('relevance').selectedIndex=0;
+  set('strength','');
+  for (const id of ['report','annotatedEssay','issueList','studentInfo','outputStatus','summary','scoreRange','scoreReason','stats','feedback','advice','proofNote','confidence','meta','prompt','description']) set(id,'');
+  $('pastedEssay').oninput();
+  screen('setup');
+  if (!all) $(pdfMode?'pdfFile':'pastedEssay').focus();
+}
+bind('nextStudent',()=>reset(false));
+bind('newButton',()=>reset(true));
