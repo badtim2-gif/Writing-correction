@@ -57,6 +57,9 @@ summary{display:list-item;margin-bottom:0}
 .drop{position:relative;cursor:pointer;text-align:center;border:1.5px dashed #7ba1c1;background:#f5faff;padding:44px 8px;border-radius:12px;color:var(--blue)}
 .drop small{display:block;margin-top:7px}
 .drop input{position:absolute;inset:0;height:100%;margin:0;cursor:pointer;opacity:0}
+.file-list{display:grid;gap:8px;padding:0;list-style:none;margin:14px 0}
+.file-list li{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 12px;padding:8px 10px;border:1px solid var(--line);border-radius:9px}
+.file-list button{padding:5px 9px;font-size:14px}
 .imageButton{padding:3px;cursor:zoom-in}
 .imageButton img{width:155px;height:106px;object-fit:contain;display:block}
 #preview,.cloud{margin-top:18px}

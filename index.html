@@ -47,16 +47,21 @@
     <section>
       <h2><span class="num">02</span>學生作文 <small class="end" id="wordCount" aria-live="polite">0 字</small></h2>
       <div class="switch" id="sourceMode" role="group" aria-label="作文來源">
-        <button type="button" data-value="paste" aria-pressed="true">直接貼上</button><button type="button" data-value="pdf">上傳 PDF</button>
+        <button type="button" data-value="paste" aria-pressed="true">直接貼上</button><button type="button" data-value="files">上傳檔案</button>
       </div>
       <div id="pastePanel"><label for="pastedEssay">英文原文</label>
         <textarea id="pastedEssay" lang="en" rows="8" required placeholder="貼上學生的英文作文，保留原有的拼字與標點。"></textarea>
         <p class="hint">手寫作文可先用 Gemini 轉成文字，再貼上原文。</p>
       </div>
-      <div id="pdfPanel" hidden>
-        <label class="drop" id="dropZone">拖曳或選擇 PDF<small id="fileName">支援多頁與自動轉正</small><input id="pdfFile" aria-label="選擇學生作文 PDF" type="file" accept="application/pdf,.pdf"></label>
-        <button id="removePdf" type="button" hidden>移除 PDF</button>
-        <p class="hint">PDF 在本機處理。手寫辨識容易出錯，請逐頁核對原文。</p>
+      <div id="uploadPanel" hidden>
+        <label class="drop" id="dropZone"><span id="uploadLabel">拖曳或選擇檔案</span>
+          <small>一份 PDF 或多張同一篇作文的圖片</small>
+          <input id="essayFiles" aria-labelledby="uploadLabel" aria-describedby="formats" type="file" multiple>
+        </label>
+        <p class="hint" id="formats">支援 PDF、JPG、JPE、JPEG、JFIF、PNG、WebP、AVIF、BMP、GIF、HEIC、HEIF。</p>
+        <ol id="fileList" class="file-list" aria-label="作文檔案順序" hidden></ol>
+        <p class="hint" id="fileStatus" role="status"></p>
+        <p class="hint">檔案在本機辨識。手寫內容請逐頁核對。</p>
       </div>
       <details id="identity"><summary>學生資料 <small>選填</small></summary>
         <div class="fields"><label>姓名<input id="student" maxlength="60"></label><label>班級<input id="className" maxlength="40"></label><label>座號<input id="seat" maxlength="20"></label></div>
@@ -66,6 +71,7 @@
   </form>
   <section id="proof" hidden>
     <div class="row"><button id="back">← 返回設定</button><select id="pages" aria-label="選擇頁面"></select><button id="prev">上一頁</button><button id="next">下一頁</button></div>
+    <p id="scanName" hidden></p>
     <p id="confidence"></p>
     <div id="proofTabs" class="switch mobile"><button data-value="scan" aria-pressed="true">掃描原圖</button><button data-value="transcript">辨識文字</button></div>
     <div class="grid">

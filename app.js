@@ -42,7 +42,7 @@ function panel(id,value) {
   for (const btn of $(id).children) $(btn.dataset.value).classList.toggle('off',btn.dataset.value!==value);
 }
 for (const id of ['proofTabs','reviewTabs']) toggle(id,value=>panel(id,value));
-let pictureUrl = '', file, pictureMode=false, pdfMode=false;
+let pictureUrl = '', essayFiles = [], pictureMode=false, uploadMode=false;
 let scans, currentPage, zoom, task, assignment, original, draft, version, editing;
 const historyStack = [];
 function choosePicture(image) {
@@ -70,19 +70,65 @@ bind('removeImage',()=>choosePicture(null));
 for (const button of document.querySelectorAll('.imageButton')) {
   button.onclick=()=>{ $('large').src=pictureUrl; $('lightbox').showModal(); };
 }
-function choosePdf(pdf) {
-  notice();
-  file=null;
-  if (pdf && !/\.pdf$/i.test(pdf.name) && pdf.type!=='application/pdf') notice('請選擇 PDF 格式的檔案。');
-  else file=pdf;
-  set('fileName',file ? file.name+' · '+(file.size/1048576).toFixed(2)+' MB' : '支援多頁與自動轉正');
-  show('removePdf',!!file);
-  $('pdfFile').value='';
+function renderEssayFiles(focusIndex) {
+  const list = $('fileList');
+  const imageSet = essayFiles.length && Scans.fileKind(essayFiles[0]) === 'image';
+  show('fileList',essayFiles.length > 0);
+  set('uploadLabel', imageSet ? '拖曳或加入圖片' : '拖曳或選擇檔案');
+  list.replaceChildren(...essayFiles.map((file,index) => {
+    const row = element('li','');
+    row.tabIndex = -1;
+    const name = imageSet ? '第 '+(index+1)+' 頁 · '+file.name : file.name;
+    const buttons = element('div','','row');
+    function control(label,handler,disabled=false) {
+      const button = action(label,handler);
+      button.type = 'button';
+      button.disabled = disabled;
+      button.setAttribute('aria-label',label+' '+name);
+      buttons.append(button);
+    }
+    if (imageSet && essayFiles.length > 1) {
+      control('上移',()=>moveEssayFile(index,index-1),index === 0);
+      control('下移',()=>moveEssayFile(index,index+1),index === essayFiles.length-1);
+    }
+    control('移除',()=>{
+      essayFiles.splice(index,1);
+      notice();
+      renderEssayFiles(Math.min(index,essayFiles.length-1));
+      set('fileStatus','已移除 '+file.name);
+    });
+    row.append(element('span',name),buttons);
+    return row;
+  }));
+  if (focusIndex !== undefined) (list.children[focusIndex] || $('essayFiles')).focus();
 }
-$('pdfFile').onchange=e=>choosePdf(e.target.files[0]);
+function moveEssayFile(from,to) {
+  const [file] = essayFiles.splice(from,1);
+  essayFiles.splice(to,0,file);
+  renderEssayFiles(to);
+  set('fileStatus',file.name+' 已移至第 '+(to+1)+' 頁');
+}
+function chooseEssayFiles(files) {
+  if (!files.length) return;
+  const invalid = files.find(file=>!Scans.fileKind(file));
+  if (invalid) return notice('「'+invalid.name+'」的格式不支援。請選擇 PDF 或上傳區列出的圖片格式。');
+  const pdfs = files.filter(file=>Scans.fileKind(file) === 'pdf');
+  if (pdfs.length && files.length > 1) {
+    return notice('每篇作文請選擇一份 PDF 或多張圖片，請分開選取。');
+  }
+  const append = !pdfs.length && Scans.fileKind(essayFiles[0]) === 'image';
+  essayFiles = append ? [...essayFiles,...files] : files;
+  notice();
+  renderEssayFiles();
+  set('fileStatus',pdfs.length ? '已選擇 PDF' : '已選擇 '+essayFiles.length+' 張圖片');
+}
+$('essayFiles').accept = Scans.accept;
+$('essayFiles').onchange=e=>{
+  chooseEssayFiles(Array.from(e.target.files));
+  e.target.value='';
+};
 $('dropZone').ondragover=e=>e.preventDefault();
-$('dropZone').ondrop=e=>{ e.preventDefault(); choosePdf(e.dataTransfer.files[0]); };
-bind('removePdf',()=>choosePdf(null));
+$('dropZone').ondrop=e=>{ e.preventDefault(); chooseEssayFiles(Array.from(e.dataTransfer.files)); };
 toggle('promptMode',value=>{
   notice();
   pictureMode=value==='image';
@@ -92,12 +138,12 @@ toggle('promptMode',value=>{
 });
 function source(value) {
   notice();
-  pdfMode=value==='pdf';
-  show('pastePanel',!pdfMode);
-  show('wordCount',!pdfMode);
-  show('pdfPanel',pdfMode);
-  $('pastedEssay').required=!pdfMode;
-  set('startButton',pdfMode?'讀取 PDF 並核對 →':'開始批改 →');
+  uploadMode=value==='files';
+  show('pastePanel',!uploadMode);
+  show('wordCount',!uploadMode);
+  show('uploadPanel',uploadMode);
+  $('pastedEssay').required=!uploadMode;
+  set('startButton',uploadMode?'讀取檔案並核對 →':'開始批改 →');
 }
 toggle('sourceMode',source);
 $('pastedEssay').oninput=()=>set('wordCount',Review.words(val('pastedEssay')).length+' 字');
@@ -138,18 +184,19 @@ async function run(label,work,done,timeout=180000) {
   }
 }
 function releaseScans() {
-  scans?.doc.destroy().catch(()=>{});
+  scans?.dispose?.();
   scans=null;
   $('sheet').replaceChildren();
   $('pages').replaceChildren();
   $('pageText').value='';
+  set('scanName','');
 }
 $('setup').onsubmit=e=>{
   e.preventDefault();
   if (pictureMode && !pictureUrl) return notice('請上傳看圖寫作的題目圖片。');
   if (!pictureMode && !val('topic')) return notice('請輸入作文題目。');
-  if (pdfMode && !file) return notice('請選擇學生作文 PDF。');
-  if (!pdfMode && !val('pastedEssay')) return notice('請貼上學生英文作文。');
+  if (uploadMode && !essayFiles.length) return notice('請選擇學生作文的 PDF 或圖片。');
+  if (!uploadMode && !val('pastedEssay')) return notice('請貼上學生英文作文。');
   assignment={
     topic:pictureMode?'看圖寫作 · '+$('imageName').textContent:val('topic'),
     description:pictureMode?val('topicImageDescription'):'',
@@ -157,8 +204,10 @@ $('setup').onsubmit=e=>{
     max:Number(val('maxScore')),target:Number(val('target')),
     student:['className','seat','student'].map(id=>val(id)).filter(Boolean).join(' · ')
   };
-  if (!pdfMode) return start(val('pastedEssay'),'直接貼上');
-  run('正在讀取 PDF',job=>Scans.read(file,job),result=>{
+  if (!uploadMode) return start(val('pastedEssay'),'直接貼上');
+  const files = [...essayFiles];
+  const isPdf = Scans.fileKind(files[0]) === 'pdf';
+  run(isPdf?'正在讀取 PDF':'正在讀取作文圖片',job=>Scans.read(files,job),result=>{
     scans=result;
     screen('proof');
     viewPage(0);
@@ -173,16 +222,17 @@ function proofCounts() {
   set('proofNote','共 '+Review.words(list.map(p=>p.text).join(' ')).length+' 字'+(low.length?' · 請特別核對第 '+low.join('、')+' 頁':''));
 }
 function previewCanvas() {
-  const page=scans.pages[currentPage];
+  const source=scans;
+  const page=source.pages[currentPage];
   const index=currentPage;
   const angle=page.angle;
-  const doc=scans.doc;
+  const isCurrent = () => source===scans && index===currentPage && angle===page.angle;
   set('sheet','讀取中…');
-  Scans.render(doc,page.number,angle).then(canvas=>{
-    if (doc!==scans?.doc || index!==currentPage || angle!==page.angle) return;
+  source.render(page.number,angle).then(canvas=>{
+    if (!isCurrent()) return;
     canvas.style.width=zoom+'%';
     $('sheet').replaceChildren(canvas);
-  }).catch(()=>{if (doc===scans?.doc) set('sheet','無法顯示本頁，請重新讀取 PDF。');});
+  }).catch(()=>{if (isCurrent()) set('sheet','無法顯示本頁，請返回設定重新讀取檔案。');});
 }
 function viewPage(index) {
   currentPage=index;
@@ -194,6 +244,8 @@ function viewPage(index) {
   $('prev').disabled=index===0;
   $('next').disabled=index===scans.pages.length-1;
   $('pageText').value=p.text;
+  set('scanName',p.name || '');
+  show('scanName',!!p.name);
   set('confidence',(p.confidence===null?'直接擷取 PDF 文字':'辨識信心 '+p.confidence+'%')+' · 轉向 '+p.angle+'°'+(weak(p)?' · 辨識可能有誤，請核對本頁。':''));
   proofCounts();
   previewCanvas();
@@ -217,8 +269,8 @@ bind('rotate',()=>{
 bind('retry',()=>{
   const page=scans.pages[currentPage];
   if (page.text && !window.confirm('重新辨識會取代本頁文字，確定繼續？')) return;
-  run('準備重新辨識',job=>Scans.recognize(scans.doc,page.number,job,page.angle),result=>{
-    scans.pages[currentPage]=result;
+  run('準備重新辨識',job=>Scans.recognize(scans.render,page.number,job,page.angle),result=>{
+    scans.pages[currentPage]={...page,...result};
     viewPage(currentPage);
   });
 });
@@ -227,7 +279,7 @@ bind('confirm',()=>{
   const text=scans.pages.map(p=>p.text.trim()).filter(Boolean).join('\n\n');
   if (!text) return notice('請補上辨識文字，或返回設定直接貼上。');
   const rotations=scans.pages.filter(p=>p.angle).map(p=>'第 '+p.number+' 頁 '+p.angle+'°');
-  start(text,'PDF 已核對 · '+scans.pages.length+' 頁'+(rotations.length?' · '+rotations.join('、'):''));
+  start(text,scans.label+'已核對 · '+scans.pages.length+' 頁'+(rotations.length?' · '+rotations.join('、'):''));
   releaseScans();
 });
 function analyse(text,extra=[],source='本機校對') {
@@ -477,7 +529,10 @@ function reset(all) {
     $('sourceMode').children[0].click();
     $('target').oninput();
   }
-  choosePdf(null);
+  essayFiles=[];
+  $('essayFiles').value='';
+  set('fileStatus','');
+  renderEssayFiles();
   releaseScans();
   historyStack.length=0;
   original=draft=assignment=null;
@@ -488,7 +543,7 @@ function reset(all) {
   for (const id of ['report','annotatedEssay','issueList','studentInfo','outputStatus','summary','scoreRange','scoreReason','stats','feedback','advice','proofNote','confidence','meta','prompt','description']) set(id,'');
   $('pastedEssay').oninput();
   screen('setup');
-  if (!all) $(pdfMode?'pdfFile':'pastedEssay').focus();
+  if (!all) $(uploadMode?'essayFiles':'pastedEssay').focus();
 }
 bind('nextStudent',()=>reset(false));
 bind('newButton',()=>reset(true));
